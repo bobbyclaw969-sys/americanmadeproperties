@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Office Sim — Live Dashboard</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; background: #070a12;
+      display: flex; justify-content: center; align-items: flex-start;
+      min-height: 100vh; padding: 12px;
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .wrap { display: flex; gap: 12px; }
+    canvas {
+      border: 1px solid #1a2340; background: #070a12;
+      image-rendering: pixelated; image-rendering: crisp-edges;
+    }
+    .sidebar {
+      width: 260px; background: #0b1024; border: 1px solid #1a2340;
+      border-radius: 8px; padding: 14px; overflow-y: auto; max-height: 720px;
+    }
+    .sidebar h2 {
+      font-size: 13px; color: #66a3ff; text-transform: uppercase;
+      letter-spacing: 1.5px; margin: 0 0 14px 0; padding-bottom: 8px;
+      border-bottom: 1px solid #1a2340;
+    }
+    .task-agent { margin-bottom: 16px; }
+    .task-agent-header {
+      display: flex; align-items: center; gap: 8px; margin-bottom: 6px;
+    }
+    .task-agent-dot {
+      width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0;
+    }
+    .task-agent-name {
+      font-size: 12px; font-weight: 700; color: #c7d2ff;
+    }
+    .task-agent-status {
+      font-size: 10px; margin-left: auto; padding: 2px 8px;
+      border-radius: 10px; font-weight: 600;
+    }
+    .status-working { background: rgba(51,209,122,0.15); color: #33d17a; }
+    .status-idle { background: rgba(255,77,94,0.12); color: #ff4d5e; }
+    .task-item {
+      display: flex; align-items: center; gap: 6px;
+      font-size: 11px; color: #8fa0d6; padding: 3px 0 3px 18px;
+    }
+    .task-item.active { color: #c7d2ff; font-weight: 600; }
+    .task-item.done { color: #4a6280; text-decoration: line-through; }
+    .task-check { font-size: 10px; flex-shrink: 0; }
+    .task-progress-bar {
+      height: 4px; background: #12224c; border-radius: 2px;
+      margin: 4px 0 2px 18px; overflow: hidden;
+    }
+    .task-progress-fill {
+      height: 100%; border-radius: 2px; transition: width 0.4s;
+    }
+    .task-eta {
+      font-size: 10px; color: #5a6f99; margin-left: 18px;
+    }
+    .hint {
+      color: #5a6f99; font-size: 10px; margin-top: 10px;
+      text-align: center; width: 100%;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <canvas id="c" width="1100" height="720"></canvas>
+    <div class="sidebar" id="sidebar"></div>
+  </div>
+  <div class="hint">Polls /api/employee-status every 5s · Simulates if endpoint missing</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+
+  const W = 1100, H = 720, BAR_H = 64, VIEW_H = H - BAR_H;
+
+  const C = {
+    floorA:'#0b1430', floorB:'#0a1024', wall:'#1a2a54', wall2:'#0f1b3b',
+    desk:'#152652', desk2:'#102045', monBlue:'#2d78ff',
+    green:'#33d17a', red:'#ff4d5e', amber:'#f5a623',
+    label:'#c7d2ff', labelDim:'#8fa0d6', white:'#e6ebff',
+    plant:'#1f7a4a', plant2:'#145c36'
+  };
+
+  // --- Agents with task queues ---
+  const agentDefs = [
+    { id:'sarg',    name:'Sarg',    color:'#ff6b6b', role:'Chief of Staff',
+      tasks: ['Coordinate sprint','Review site wireframe','Approve color palette','Assign content tasks','Final QA review'] },
+    { id:'dwight',  name:'Dwight',  color:'#ffcc66', role:'Research',
+      tasks: ['Scan BTC signals','Pull X trending','Analyze on-chain data','Write DAILY-INTEL.md','Research competitors'] },
+    { id:'chandler',name:'Chandler',color:'#66ffcc', role:'Web Wizard',
+      tasks: ['Build hero section','Style services grid','Create pricing cards','Wire contact form','Mobile responsive pass'] },
+    { id:'rachel',  name:'Rachel',  color:'#a66bff', role:'Design Lead',
+      tasks: ['Choose color palette','Design logo concepts','Select typography','Create visual assets','Review mobile layout'] },
+    { id:'kelly',   name:'Kelly',   color:'#ff66c4', role:'X/Twitter',
+      tasks: ['Draft launch tweet','Write thread draft','Craft bio copy','Schedule post times','Engage trending topics'] },
+    { id:'ross',    name:'Ross',    color:'#66a3ff', role:'Engineering',
+      tasks: ['Setup hosting','Configure DNS','Deploy site files','Add analytics','SSL certificate'] },
+    { id:'pam',     name:'Pam',     color:'#f0c674', role:'Newsletter',
+      tasks: ['Draft welcome email','Write launch announcement','Create email template','Build subscriber form','Schedule send'] },
+    { id:'scout',   name:'Scout',   color:'#ff8a3d', role:'BTC Scout',
+      tasks: ['Monitor BTC price','Check whale movements','Track sentiment','Scan X spaces','Write market brief'] },
+  ];
+
+  // --- Rooms ---
+  const rooms = {
+    conf: { x:20, y:20, w:340, h:160, name:'Conference Room' },
+    boss: { x:380, y:20, w:340, h:160, name:'Command Center' },
+    kitchen: { x:740, y:20, w:340, h:160, name:'Kitchen' },
+    lounge: { x:880, y:210, w:200, h:390, name:'Lounge' },
+  };
+
+  // --- Cubicles ---
+  const grid = { ox:40, oy:230, cols:4, rows:2, cw:180, ch:160, gx:18, gy:18 };
+  const desks = [];
+  for (let r=0;r<grid.rows;r++) for (let c=0;c<grid.cols;c++) {
+    const x = grid.ox + c*(grid.cw+grid.gx), y = grid.oy + r*(grid.ch+grid.gy);
+    desks.push({
+      cub:{x,y,w:grid.cw,h:grid.ch},
+      dR:{x:x+16,y:y+26,w:92,h:46},
+      seat:{x:x+44,y:y+86},
+      plate:{x:x+16,y:y+10,w:120,h:14},
+    });
+  }
+
+  // --- RNG ---
+  function rngFactory(s){ let a=s>>>0; return ()=>{ a|=0;a=(a+0x6D2B79F5)|0;let t=Math.imul(a^(a>>>15),1|a);t=(t+Math.imul(t^(t>>>7),61|t))^t;return((t^(t>>>14))>>>0)/4294967296; }; }
+  const rng = rngFactory(42);
+
+  // --- State ---
+  const wander = [
+    {x:rooms.kitchen.x+70,y:rooms.kitchen.y+110},{x:rooms.kitchen.x+260,y:rooms.kitchen.y+120},
+    {x:rooms.lounge.x+60,y:rooms.lounge.y+120},{x:rooms.lounge.x+130,y:rooms.lounge.y+280},
+    {x:100,y:300},{x:450,y:420},{x:700,y:520},{x:rooms.conf.x+170,y:rooms.conf.y+120},
+  ];
+
+  const state = { now:0, lastPoll:0, agents:{} };
+  agentDefs.forEach((a,i) => {
+    state.agents[a.id] = {
+      status: 'working',
+      x: 60+rng()*780, y: 260+rng()*200,
+      frame:0, frameT:0, pose:'walk',
+      wanderTarget:null, lastDecMs:0,
+      seatIdx: i % desks.length,
+      // task progress
+      taskIdx: 0,
+      taskProgress: 0, // 0-100 within current task
+      taskSpeed: 0.3 + rng()*0.5, // progress per frame tick
+      completedTasks: 0,
+    };
+  });
+
+  // --- Polling ---
+  async function poll() {
+    try {
+      const r = await fetch('/api/employee-status',{cache:'no-store'});
+      if(!r.ok) throw 0;
+      const d = await r.json();
+      if(d&&Array.isArray(d.employees)) d.employees.forEach(e=>{
+        if(e.id && state.agents[e.id]) state.agents[e.id].status = e.status;
+      });
+    } catch {
+      // simulate: mostly working, occasional idle
+      agentDefs.forEach(a=>{
+        const s = state.agents[a.id];
+        if(rng()<0.06) s.status = s.status==='working'?'idle':'working';
+      });
+    }
+  }
+
+  // --- Update ---
+  function update(dt) {
+    const spd = 0.08*dt;
+    agentDefs.forEach(a => {
+      const s = state.agents[a.id];
+      const desk = desks[s.seatIdx];
+      const seat = desk.seat;
+
+      // Movement
+      if(s.status==='working') {
+        const dx=seat.x-s.x, dy=seat.y-s.y, d=Math.hypot(dx,dy);
+        if(d<6){ s.x=seat.x; s.y=seat.y; s.pose='sit'; }
+        else { s.x+=dx/d*spd; s.y+=dy/d*spd; s.pose='walk'; }
+      } else {
+        s.pose='walk';
+        if(!s.wanderTarget||state.now-s.lastDecMs>2500) {
+          s.lastDecMs=state.now;
+          s.wanderTarget=wander[(rng()*wander.length)|0];
+        }
+        const t=s.wanderTarget, dx=t.x-s.x, dy=t.y-s.y, d=Math.hypot(dx,dy);
+        if(d>2){ s.x+=dx/d*spd; s.y+=dy/d*spd; }
+      }
+      s.x=Math.max(10,Math.min(W-10,s.x));
+      s.y=Math.max(10,Math.min(VIEW_H-10,s.y));
+
+      // Frame anim
+      s.frameT+=dt;
+      if(s.frameT>(s.pose==='sit'?260:180)){ s.frameT=0; s.frame=(s.frame+1)%2; }
+
+      // Task progress
+      if(s.status==='working' && s.pose==='sit') {
+        s.taskProgress += s.taskSpeed;
+        if(s.taskProgress>=100) {
+          s.taskProgress=0;
+          s.completedTasks++;
+          s.taskIdx++;
+          if(s.taskIdx >= a.tasks.length) s.taskIdx=0; // loop tasks
+          s.taskSpeed = 0.2 + rng()*0.6; // vary speed per task
+        }
+      }
+    });
+  }
+
+  // --- Draw ---
+  function draw() {
+    ctx.clearRect(0,0,W,H);
+    drawFloor(); drawStructure(); drawFurniture(); drawPlants();
+    // Agents sorted by Y
+    const sorted = [...agentDefs].sort((a,b)=>state.agents[a.id].y-state.agents[b.id].y);
+    sorted.forEach(a=>drawAgent(a));
+    drawBar();
+  }
+
+  function drawFloor() {
+    const t=24;
+    for(let y=0;y<VIEW_H;y+=t) for(let x=0;x<W;x+=t) {
+      ctx.fillStyle=((x/t|0)+(y/t|0))&1?C.floorA:C.floorB;
+      ctx.fillRect(x,y,t,t);
+    }
+    const g=ctx.createLinearGradient(0,0,0,VIEW_H);
+    g.addColorStop(0,'rgba(0,0,0,.1)'); g.addColorStop(1,'rgba(0,0,0,.35)');
+    ctx.fillStyle=g; ctx.fillRect(0,0,W,VIEW_H);
+  }
+
+  function drawStructure() {
+    Object.values(rooms).forEach(r=>{
+      ctx.fillStyle='rgba(8,12,28,0.55)'; ctx.fillRect(r.x,r.y,r.w,r.h);
+      ctx.strokeStyle=C.wall; ctx.strokeRect(r.x+.5,r.y+.5,r.w-1,r.h-1);
+      ctx.font='12px monospace'; ctx.fillStyle=C.label; ctx.textBaseline='top';
+      ctx.fillText(r.name,r.x+10,r.y+8);
+    });
+    desks.forEach((d,i)=>{
+      ctx.fillStyle='rgba(9,14,34,.55)'; ctx.fillRect(d.cub.x,d.cub.y,d.cub.w,d.cub.h);
+      ctx.strokeStyle='#132452'; ctx.strokeRect(d.cub.x,d.cub.y,d.cub.w,d.cub.h);
+      // desk
+      ctx.fillStyle=C.desk; ctx.fillRect(d.dR.x,d.dR.y,d.dR.w,d.dR.h);
+      ctx.fillStyle=C.desk2; ctx.fillRect(d.dR.x,d.dR.y+d.dR.h-10,d.dR.w,10);
+      ctx.strokeStyle='#223a78'; ctx.strokeRect(d.dR.x,d.dR.y,d.dR.w,d.dR.h);
+      // monitor
+      ctx.fillStyle='#101a3d'; ctx.fillRect(d.dR.x+10,d.dR.y+8,26,18);
+      ctx.fillStyle=C.monBlue; ctx.fillRect(d.dR.x+13,d.dR.y+11,20,10);
+      ctx.fillStyle='#0a0f22'; ctx.fillRect(d.dR.x+20,d.dR.y+26,6,6);
+      // nameplate
+      const a=agentDefs[i]; if(!a) return;
+      const s=state.agents[a.id];
+      ctx.fillStyle='#070c1d'; ctx.fillRect(d.plate.x,d.plate.y,d.plate.w,d.plate.h);
+      ctx.strokeStyle='#1a2a54'; ctx.strokeRect(d.plate.x,d.plate.y,d.plate.w,d.plate.h);
+      ctx.fillStyle=s.status==='working'?C.green:C.red;
+      ctx.fillRect(d.plate.x+d.plate.w-10,d.plate.y+3,6,6);
+      ctx.font='10px monospace'; ctx.fillStyle=C.label; ctx.textBaseline='top';
+      ctx.fillText(a.name,d.plate.x+6,d.plate.y+2);
+
+      // --- Progress bar above desk ---
+      const barX=d.dR.x, barY=d.dR.y-8, barW=d.dR.w, barH=4;
+      ctx.fillStyle='#12224c'; ctx.fillRect(barX,barY,barW,barH);
+      const pct = s.taskProgress/100;
+      const pColor = pct<0.4?C.amber:pct<0.8?'#66a3ff':C.green;
+      ctx.fillStyle=pColor; ctx.fillRect(barX,barY,barW*pct,barH);
+
+      // --- Current task label ---
+      if(a.tasks[s.taskIdx]) {
+        ctx.font='9px monospace'; ctx.fillStyle='#5a6f99'; ctx.textBaseline='top';
+        const taskLabel = a.tasks[s.taskIdx];
+        ctx.fillText(taskLabel, d.dR.x, d.dR.y-18);
+      }
+    });
+  }
+
+  function drawFurniture() {
+    // Conference table + chairs
+    const cr=rooms.conf;
+    ctx.fillStyle='#10234d';
+    for(let y=-30;y<=30;y+=4){const w=Math.sqrt(900-y*y);ctx.fillRect(cr.x+170-w,cr.y+96+y,w*2,4);}
+    [[170,54],[132,96],[208,96],[170,138]].forEach(([ox,oy])=>{
+      ctx.fillStyle='#1d2f63'; ctx.fillRect(cr.x+ox-14,cr.y+oy-10,28,22);
+    });
+    // Boss desk + monitor
+    const br=rooms.boss;
+    ctx.fillStyle=C.desk; ctx.fillRect(br.x+40,br.y+92,110,44);
+    ctx.fillStyle='#101a3d'; ctx.fillRect(br.x+70,br.y+80,26,18);
+    ctx.fillStyle=C.monBlue; ctx.fillRect(br.x+73,br.y+83,20,10);
+    // Kitchen
+    const kr=rooms.kitchen;
+    ctx.fillStyle='#d9e0ff'; ctx.fillRect(kr.x+40,kr.y+96,140,34);
+    ctx.fillStyle='#e6ebff'; ctx.fillRect(kr.x+260,kr.y+52,44,86);
+    ctx.strokeStyle='#6e7fbf'; ctx.strokeRect(kr.x+260,kr.y+52,44,86);
+    // Lounge items
+    const lr=rooms.lounge;
+    ctx.fillStyle='#1a2f66'; ctx.fillRect(lr.x+20,lr.y+60,70,26);
+    ctx.fillStyle='#102045'; ctx.fillRect(lr.x+92,lr.y+150,64,18);
+    ctx.fillStyle='#0f1b3b'; ctx.fillRect(lr.x+20,lr.y+210,28,46);
+    ctx.fillStyle='#66a3ff'; ctx.fillRect(lr.x+26,lr.y+216,16,16);
+    ctx.fillStyle='#0f2b4f'; ctx.fillRect(lr.x+24,lr.y+300,110,30);
+    ctx.strokeStyle='#223a78'; ctx.strokeRect(lr.x+24,lr.y+300,110,30);
+    ctx.fillStyle='#223a78'; ctx.fillRect(lr.x+79,lr.y+300,2,30);
+    ctx.fillStyle='#e6ebff'; ctx.fillRect(lr.x+120,lr.y+360,64,46);
+    ctx.strokeStyle='#6e7fbf'; ctx.strokeRect(lr.x+120,lr.y+360,64,46);
+    ctx.fillStyle='#66a3ff'; ctx.fillRect(lr.x+128,lr.y+370,40,2);
+    ctx.fillStyle='#ff66c4'; ctx.fillRect(lr.x+128,lr.y+378,24,2);
+  }
+
+  function drawPlants() {
+    [[18,194],[360,194],[720,194],[850,248],[850,560],[34,610],[790,610]].forEach(([x,y])=>{
+      ctx.fillStyle='#101a3d'; ctx.fillRect(x,y+18,22,12);
+      ctx.fillStyle=C.plant; ctx.fillRect(x+8,y,6,18);
+      ctx.fillStyle=C.plant2; ctx.fillRect(x+2,y+6,6,10);
+      ctx.fillRect(x+14,y+6,6,10);
+    });
+  }
+
+  function drawAgent(a) {
+    const s=state.agents[a.id], sc=2, w=20, h=40;
+    const x=Math.round(s.x-w*sc/2), y=Math.round(s.y-h*sc);
+    // shadow
+    ctx.fillStyle='rgba(0,0,0,.35)'; ctx.fillRect(x+8,y+h*sc-6,24,6);
+    // sprite
+    const skin='#f1c7a6',hair='#2b1b12',pants='#0b1024',shoe='#060a14';
+    const f=(xx,yy,ww,hh,c)=>{ctx.fillStyle=c;ctx.fillRect(xx,yy,ww,hh);};
+    f(x+6*sc,y+2*sc,8*sc,8*sc,skin);
+    f(x+6*sc,y+1*sc,8*sc,3*sc,hair);
+    f(x+8*sc,y+5*sc,sc,sc,'#000'); f(x+11*sc,y+5*sc,sc,sc,'#000');
+    f(x+5*sc,y+10*sc,10*sc,12*sc,a.color);
+    if(s.pose==='walk'){
+      const o=s.frame?1:-1;
+      f(x+(4+o)*sc,y+12*sc,3*sc,10*sc,a.color);
+      f(x+(13-o)*sc,y+12*sc,3*sc,10*sc,a.color);
+      f(x+(7+o)*sc,y+22*sc,3*sc,12*sc,pants);
+      f(x+(10-o)*sc,y+22*sc,3*sc,12*sc,pants);
+      f(x+(7+o)*sc,y+34*sc,3*sc,2*sc,shoe);
+      f(x+(10-o)*sc,y+34*sc,3*sc,2*sc,shoe);
+    } else {
+      f(x+4*sc,y+14*sc,4*sc,6*sc,a.color);
+      f(x+12*sc,y+14*sc,4*sc,6*sc,a.color);
+      f(x+7*sc,y+24*sc,6*sc,6*sc,pants);
+      f(x+7*sc,y+30*sc,3*sc,4*sc,pants);
+      f(x+10*sc,y+30*sc,3*sc,4*sc,pants);
+      f(x+7*sc,y+34*sc,6*sc,2*sc,shoe);
+      if(s.frame) f(x+6*sc,y+13*sc,8*sc,sc,'rgba(230,235,255,.18)');
+    }
+    // name + status bubble
+    ctx.font='10px monospace'; ctx.textBaseline='top';
+    ctx.fillStyle='rgba(199,210,255,.85)'; ctx.fillText(a.name,x-2,y-12);
+    // floating progress above head
+    if(s.status==='working') {
+      const bw=36, bh=4, bx=x+4, by=y-20;
+      ctx.fillStyle='#12224c'; ctx.fillRect(bx,by,bw,bh);
+      const p=s.taskProgress/100;
+      ctx.fillStyle=p<0.4?C.amber:p<0.8?'#66a3ff':C.green;
+      ctx.fillRect(bx,by,bw*p,bh);
+    }
+  }
+
+  function drawBar() {
+    ctx.fillStyle='#050812'; ctx.fillRect(0,VIEW_H,W,BAR_H);
+    let x=10; const y=VIEW_H+14;
+    agentDefs.forEach(a=>{
+      const s=state.agents[a.id], w=132;
+      ctx.fillStyle='#070c1d'; ctx.fillRect(x,y,w,36);
+      ctx.strokeStyle='#1a2a54'; ctx.strokeRect(x,y,w,36);
+      // color chip
+      ctx.fillStyle=a.color; ctx.fillRect(x+6,y+8,10,10);
+      // dot
+      ctx.fillStyle=s.status==='working'?C.green:C.red;
+      ctx.fillRect(x+20,y+10,6,6);
+      // name
+      ctx.font='11px monospace'; ctx.fillStyle=C.label; ctx.textBaseline='top';
+      ctx.fillText(a.name,x+30,y+4);
+      // progress mini bar
+      const bx=x+30, by=y+18, bw=90, bh=3;
+      ctx.fillStyle='#12224c'; ctx.fillRect(bx,by,bw,bh);
+      const p=s.taskProgress/100;
+      ctx.fillStyle=p<0.4?C.amber:p<0.8?'#66a3ff':C.green;
+      ctx.fillRect(bx,by,bw*p,bh);
+      // task count
+      ctx.font='9px monospace'; ctx.fillStyle=C.labelDim;
+      ctx.fillText(s.completedTasks+'/'+a.tasks.length+' done',x+30,y+24);
+      x+=w+5;
+    });
+    // clock
+    ctx.fillStyle=C.labelDim; ctx.font='11px monospace';
+    ctx.fillText(new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),W-70,VIEW_H+24);
+  }
+
+  // --- Sidebar ---
+  function updateSidebar() {
+    const sb=document.getElementById('sidebar');
+    let html='<h2>📋 Task Queue</h2>';
+    agentDefs.forEach(a=>{
+      const s=state.agents[a.id];
+      const stClass=s.status==='working'?'status-working':'status-idle';
+      const stLabel=s.status==='working'?'Working':'Idle';
+      html+=`<div class="task-agent">`;
+      html+=`<div class="task-agent-header">`;
+      html+=`<span class="task-agent-dot" style="background:${a.color}"></span>`;
+      html+=`<span class="task-agent-name">${a.name}</span>`;
+      html+=`<span class="task-agent-status ${stClass}">${stLabel}</span>`;
+      html+=`</div>`;
+      a.tasks.forEach((t,i)=>{
+        const done = i < s.taskIdx || (i===s.taskIdx && s.taskProgress>=100);
+        const active = i===s.taskIdx && !done;
+        const cls = done?'task-item done': active?'task-item active':'task-item';
+        const check = done?'✅': active?'⏳':'○';
+        html+=`<div class="${cls}"><span class="task-check">${check}</span>${t}</div>`;
+        if(active) {
+          const pct=Math.round(s.taskProgress);
+          const pColor=pct<40?'#f5a623':pct<80?'#66a3ff':'#33d17a';
+          html+=`<div class="task-progress-bar"><div class="task-progress-fill" style="width:${pct}%;background:${pColor}"></div></div>`;
+          html+=`<div class="task-eta">${pct}% complete</div>`;
+        }
+      });
+      html+=`</div>`;
+    });
+    sb.innerHTML=html;
+  }
+
+  // --- Loop ---
+  let sidebarT=0;
+  function tick(t) {
+    state.now=t;
+    if(t-state.lastPoll>5000){ state.lastPoll=t; poll(); }
+    update(16.67);
+    draw();
+    sidebarT+=16.67;
+    if(sidebarT>500){ sidebarT=0; updateSidebar(); } // update sidebar 2x/sec
+    requestAnimationFrame(tick);
+  }
+
+  poll();
+  updateSidebar();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
